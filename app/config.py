@@ -26,6 +26,10 @@ class TaskConfig:
     shard_size: int
     learning_rate: float
     initial_weights: np.ndarray  # 1-D float64, contiguous
+    # Shard freezing is opt-in; when disabled every shard is trainable and
+    # reports keep their original, token-less format.
+    freezing_enabled: bool = False
+    initial_frozen_shards: frozenset[int] = frozenset()
 
     @property
     def num_shards(self) -> int:
@@ -39,6 +43,70 @@ class TaskConfig:
     def expected_shards(self) -> int:
         """Total (card, shard) pairs required to finish one step."""
         return self.num_cards * self.num_shards
+
+
+def _load_shard_freezing(
+    raw: object, num_shards: int
+) -> tuple[bool, frozenset[int]]:
+    """Parse the optional ``shard_freezing`` config block.
+
+    Accepted forms::
+
+        "shard_freezing": true
+        "shard_freezing": {"enabled": true, "frozen_shards": [1]}
+
+    The enabling flag is also accepted as top-level ``freezing_enabled``
+    (both ``true``/``false`` and the strings ``"enabled"``/``"disabled"``).
+    """
+    if raw is None or isinstance(raw, bool):
+        enabled = bool(raw)
+        frozen_raw: object = []
+    elif isinstance(raw, dict):
+        enabled = raw.get("enabled", raw.get("enable", True))
+        frozen_raw = raw.get("frozen_shards", raw.get("shards", []))
+        if isinstance(enabled, str):
+            if enabled.strip().lower() in {"enabled", "true", "on", "yes"}:
+                enabled = True
+            elif enabled.strip().lower() in {"disabled", "false", "off", "no"}:
+                enabled = False
+        if not isinstance(enabled, bool):
+            raise ConfigError("shard_freezing.enabled must be a boolean")
+    elif isinstance(raw, list):
+        # A bare list means "enabled, with these initial frozen shards".
+        enabled = True
+        frozen_raw = raw
+    else:
+        raise ConfigError(
+            "shard_freezing must be a boolean, a list of shard ids or an "
+            "object with 'enabled' and 'frozen_shards'"
+        )
+
+    if not isinstance(frozen_raw, list):
+        raise ConfigError(
+            "shard_freezing.frozen_shards must be a list of shard ids"
+        )
+    frozen: set[int] = set()
+    for shard_id in frozen_raw:
+        if not isinstance(shard_id, int) or isinstance(shard_id, bool):
+            raise ConfigError(
+                "shard_freezing.frozen_shards must contain integer shard ids"
+            )
+        if not 0 <= shard_id < num_shards:
+            raise ConfigError(
+                f"shard_freezing.frozen_shards id {shard_id} is out of range "
+                f"[0, {num_shards - 1}]"
+            )
+        frozen.add(shard_id)
+
+    if not enabled:
+        # A disabled feature ignores any configured list.
+        return False, frozenset()
+    if len(frozen) == num_shards:
+        raise ConfigError(
+            "shard_freezing.frozen_shards cannot freeze every shard; at least "
+            "one shard must stay trainable"
+        )
+    return True, frozenset(frozen)
 
 
 def _load_initial_weights(raw: object, base_dir: Path) -> np.ndarray:
@@ -122,9 +190,20 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TaskConfig:
             f"shard_size {shard_size}"
         )
 
+    num_shards = weights.shape[0] // shard_size
+    raw_freezing = raw.get(
+        "shard_freezing",
+        raw.get("shard_freezing_enabled", raw.get("freezing_enabled")),
+    )
+    freezing_enabled, initial_frozen = _load_shard_freezing(
+        raw_freezing, num_shards
+    )
+
     return TaskConfig(
         num_cards=num_cards,
         shard_size=shard_size,
         learning_rate=learning_rate,
         initial_weights=weights,
+        freezing_enabled=freezing_enabled,
+        initial_frozen_shards=initial_frozen,
     )

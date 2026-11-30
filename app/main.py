@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 
 from .aggregator import GradientAggregator, SubmissionError
 from .config import ConfigError, TaskConfig, load_config
-from .schemas import SubmissionRequest
+from .schemas import FreezeRequest, SubmissionRequest
 
 
 def create_app(config: TaskConfig | None = None) -> FastAPI:
@@ -19,11 +19,12 @@ def create_app(config: TaskConfig | None = None) -> FastAPI:
     aggregator = GradientAggregator(task_config)
     app = FastAPI(
         title="Distributed Gradient Aggregation API",
-        version="1.0.0",
+        version="1.1.0",
         description=(
             "Aggregates per-card gradient shards for one training task. "
             "Any card overflow skips the step on every card; weights only "
-            "change after a sample-weighted SGD update."
+            "change after a sample-weighted SGD update. The owner may freeze "
+            "weight shards per step; frozen shards keep their weights."
         ),
     )
     app.state.config = task_config
@@ -53,14 +54,50 @@ def create_app(config: TaskConfig | None = None) -> FastAPI:
         return {"status": "ok", **state}
 
     @app.post("/submit")
-    async def submit(req: SubmissionRequest) -> dict[str, Any]:
+    async def submit(req: SubmissionRequest, request: Request) -> dict[str, Any]:
         """Submit a gradient shard or an overflow notice for one step."""
+        if req.token is None:
+            # Accept the report marker from a header too, for clients that
+            # prefer not to mix it into the payload.
+            for header in ("x-report-token", "x-shard-token", "x-token"):
+                header_value = request.headers.get(header)
+                if header_value:
+                    req = req.model_copy(update={"token": header_value})
+                    break
         return await aggregator.submit(req)
 
     @app.get("/status")
     async def status() -> dict[str, Any]:
-        """Current step progress and the previous step's result."""
+        """Current step progress, trainable shards, report tokens and last result."""
         return await aggregator.snapshot_state()
+
+    @app.post("/freeze")
+    async def freeze(req: FreezeRequest) -> dict[str, Any]:
+        """Owner: replace the frozen-shard list for the current step.
+
+        The list stays in force across steps until the next modification. The
+        request is rejected (and the step's progress kept) when ``step`` does
+        not match the current step or when every shard would be frozen.
+        """
+        return await aggregator.set_frozen_shards(req.step, req.shard_ids())
+
+    # Convenience aliases for owner clients that name the operation
+    # "shards" or "frozen shards".
+    @app.post("/shards/freeze")
+    async def freeze_alias(req: FreezeRequest) -> dict[str, Any]:
+        return await aggregator.set_frozen_shards(req.step, req.shard_ids())
+
+    @app.post("/frozen-shards")
+    async def freeze_alias_2(req: FreezeRequest) -> dict[str, Any]:
+        return await aggregator.set_frozen_shards(req.step, req.shard_ids())
+
+    @app.put("/freeze")
+    async def freeze_put(req: FreezeRequest) -> dict[str, Any]:
+        return await aggregator.set_frozen_shards(req.step, req.shard_ids())
+
+    @app.post("/config/frozen-shards")
+    async def freeze_alias_3(req: FreezeRequest) -> dict[str, Any]:
+        return await aggregator.set_frozen_shards(req.step, req.shard_ids())
 
     @app.get("/weights")
     async def weights() -> JSONResponse:

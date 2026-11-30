@@ -122,3 +122,159 @@ def test_bad_learning_rate(tmp_path) -> None:
     )
     with pytest.raises(ConfigError, match="learning_rate"):
         load_config(path)
+
+
+def test_freezing_disabled_by_default(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+        },
+    )
+    cfg = load_config(path)
+    assert cfg.freezing_enabled is False
+    assert cfg.initial_frozen_shards == frozenset()
+
+
+def test_freezing_object_config(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": {"enabled": True, "frozen_shards": [1]},
+        },
+    )
+    cfg = load_config(path)
+    assert cfg.freezing_enabled is True
+    assert cfg.initial_frozen_shards == frozenset({1})
+
+
+def test_freezing_boolean_config(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": True,
+        },
+    )
+    cfg = load_config(path)
+    assert cfg.freezing_enabled is True
+    assert cfg.initial_frozen_shards == frozenset()
+
+
+def test_freezing_disabled_ignores_list(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": {"enabled": False, "frozen_shards": [0]},
+        },
+    )
+    cfg = load_config(path)
+    assert cfg.freezing_enabled is False
+    assert cfg.initial_frozen_shards == frozenset()
+
+
+def test_freezing_all_shards_rejected(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": {"enabled": True, "frozen_shards": [0, 1]},
+        },
+    )
+    with pytest.raises(ConfigError, match="every shard"):
+        load_config(path)
+
+
+def test_freezing_out_of_range_shard(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": {"enabled": True, "frozen_shards": [5]},
+        },
+    )
+    with pytest.raises(ConfigError, match="out of range"):
+        load_config(path)
+
+
+def test_freezing_bad_shard_type(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": {"enabled": True, "frozen_shards": ["1"]},
+        },
+    )
+    with pytest.raises(ConfigError, match="integer"):
+        load_config(path)
+
+
+def test_freezing_bare_list_config(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": [0],
+        },
+    )
+    cfg = load_config(path)
+    assert cfg.freezing_enabled is True
+    assert cfg.initial_frozen_shards == frozenset({0})
+
+
+def test_freezing_top_level_enabled_flag(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "freezing_enabled": True,
+        },
+    )
+    cfg = load_config(path)
+    assert cfg.freezing_enabled is True
+    assert cfg.initial_frozen_shards == frozenset()
+
+
+def test_freezing_string_enabled_value(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        {
+            "num_cards": 2,
+            "shard_size": 2,
+            "learning_rate": 0.1,
+            "initial_weights": {"values": [1.0, 2.0, 3.0, 4.0]},
+            "shard_freezing": {"enabled": "disabled", "frozen_shards": [1]},
+        },
+    )
+    cfg = load_config(path)
+    assert cfg.freezing_enabled is False
+    assert cfg.initial_frozen_shards == frozenset()

@@ -4,5 +4,9 @@
   "learning_rate": 0.1,
   "initial_weights": {
     "values": [1.0, 2.0, 3.0, 4.0]
+  },
+  "shard_freezing": {
+    "enabled": false,
+    "frozen_shards": []
   }
 }
